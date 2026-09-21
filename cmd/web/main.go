@@ -94,6 +94,7 @@ func main() {
 	mux.HandleFunc("PUT /toggle-printer", protectedRoute(h.togglePrinter))
 	mux.HandleFunc("POST /events", protectedRoute(h.postDayEvents))
 	mux.HandleFunc("POST /image", protectedRoute(h.printImage))
+	mux.HandleFunc("POST /text", protectedRoute(h.printText))
 	mux.HandleFunc("GET /health", h.healthCheck)
 
 	signalCh := make(chan os.Signal, 1)

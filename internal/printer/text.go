@@ -18,6 +18,7 @@ func (p *Printer) PrintText(text string) error {
 		return err
 	}
 	defer close()
+	p.Reset() // always start from a known state (init + charset), like the image flow
 	if _, err := p.e.Write(text); err != nil {
 		return err
 	}

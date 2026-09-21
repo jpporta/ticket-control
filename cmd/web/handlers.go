@@ -234,6 +234,7 @@ func (h *Handlers) getLink(w http.ResponseWriter, r *http.Request) {
 // --- printer ---
 
 const (
+	maxTextUploadSize  = 8 << 10  // 8 KiB is far more than an 80mm line ever needs
 	maxImageUploadSize = 12 << 20 // 12 MiB compressed input
 	maxImagePixels     = 20_000_000
 )
@@ -261,6 +262,32 @@ func (h *Handlers) printImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.printer.PrintImage(img); err != nil {
+		if errors.Is(err, printer.ErrPrinterOffline) {
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
+			return
+		}
+		httperrWrite(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "printed"})
+}
+
+// printText accepts raw text in the request body (no JSON envelope — built for
+// Apple Shortcuts sending a plain body) and prints it as-is, including any
+// blank-line padding, with no header or metadata. Nothing is persisted.
+func (h *Handlers) printText(w http.ResponseWriter, r *http.Request) {
+	body := http.MaxBytesReader(w, r.Body, maxTextUploadSize)
+	text, err := io.ReadAll(body)
+	if err != nil {
+		httperrWrite(w, r, apperr.ErrInvalidInput)
+		return
+	}
+	if len(bytes.TrimSpace(text)) == 0 {
+		httperrWrite(w, r, apperr.ErrInvalidInput)
+		return
+	}
+
+	if err := h.printer.PrintText(string(text)); err != nil {
 		if errors.Is(err, printer.ErrPrinterOffline) {
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
 			return

@@ -1,0 +1,7 @@
+### Print a raw single line (no JSON envelope, no headers/metadata on the ticket).
+### Padding is up to you — send the blank lines in the body itself.
+POST http://localhost:8000/text
+X-Api-Key: {{API_KEY}}
+Content-Type: text/plain
+
+Hello 123
