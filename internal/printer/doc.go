@@ -8,16 +8,35 @@ import (
 	"github.com/jpporta/ticket-control/internal/printer/render"
 )
 
-// PrintImage prints an image and cuts the paper.
+// PrintImage prints a single image and cuts the paper.
+// It delegates to PrintImages so that the connection lifecycle lives in one place.
 func (p *Printer) PrintImage(img image.Image) error {
-	if !p.Enabled {
-		p.queue = append(p.queue, func() error {
-			return p.PrintImage(img)
-		})
-		return fmt.Errorf("%w: queuing image", ErrPrinterOffline)
+	return p.PrintImages([]image.Image{img})
+}
+
+// PrintImages prints multiple images sequentially over a single printer
+// connection, cutting between each one. All images are prepared before the
+// dial, so the connection stays open for the minimum time.
+func (p *Printer) PrintImages(imgs []image.Image) error {
+	if len(imgs) == 0 {
+		return nil
 	}
 
-	img = PrepareImage(img)
+	if !p.Enabled {
+		// Queue all images in a closure so they replay in order when re-enabled.
+		p.queue = append(p.queue, func() error {
+			return p.PrintImages(imgs)
+		})
+		return fmt.Errorf("%w: queuing %d image(s)", ErrPrinterOffline, len(imgs))
+	}
+
+	// Prepare all images before dialing so the connection is held for the
+	// minimum time.
+	prepared := make([]image.Image, len(imgs))
+	for i, img := range imgs {
+		prepared[i] = PrepareImage(img)
+	}
+
 	close, err := p.start()
 	if err != nil {
 		slog.Error("printer start", "err", err)
@@ -26,7 +45,13 @@ func (p *Printer) PrintImage(img image.Image) error {
 	defer close()
 
 	p.Reset()
-	return p.printImage(img)
+	for i, img := range prepared {
+		if err := p.printImage(img); err != nil {
+			slog.Error("printImages failed", "index", i, "err", err)
+			return fmt.Errorf("image %d: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // PrintTypst compiles Typst source code and prints the resulting raster image.
