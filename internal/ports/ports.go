@@ -5,6 +5,7 @@
 package ports
 
 import (
+	"image"
 	"time"
 
 	"github.com/jpporta/ticket-control/internal/printer"
@@ -20,6 +21,8 @@ type Printer interface {
 	PrintEndOfDay(input printer.EndOfDayInput) error
 	PrintLetter(input printer.LetterInput) error
 	PrintBip() error
+	PrintImage(img image.Image) error
+	PrintImages(imgs []image.Image) error
 	Toggle(enabled bool)
 }
 

@@ -10,6 +10,8 @@ import (
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -236,7 +238,9 @@ func (h *Handlers) getLink(w http.ResponseWriter, r *http.Request) {
 const (
 	maxTextUploadSize  = 8 << 10  // 8 KiB is far more than an 80mm line ever needs
 	maxImageUploadSize = 12 << 20 // 12 MiB compressed input
+	maxImagesUploadSize = 64 << 20 // 64 MiB total multipart body
 	maxImagePixels     = 20_000_000
+	maxImageParts      = 20
 )
 
 // printImage accepts the raw image bytes from an Apple Shortcut. The Shortcut
@@ -270,6 +274,92 @@ func (h *Handlers) printImage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "printed"})
+}
+
+// printImages accepts multipart/form-data with repeated "images" file parts
+// and prints them sequentially over a single printer connection. All images
+// are validated before any printing begins.
+func (h *Handlers) printImages(w http.ResponseWriter, r *http.Request) {
+	ct := r.Header.Get("Content-Type")
+	_, params, err := mime.ParseMediaType(ct)
+	if err != nil {
+		httperrWrite(w, r, fmt.Errorf("%w: invalid Content-Type", apperr.ErrInvalidInput))
+		return
+	}
+	boundary, ok := params["boundary"]
+	if !ok {
+		httperrWrite(w, r, fmt.Errorf("%w: missing boundary", apperr.ErrInvalidInput))
+		return
+	}
+
+	body := http.MaxBytesReader(w, r.Body, maxImagesUploadSize)
+	mr := multipart.NewReader(body, boundary)
+
+	// Collect and validate all parts first.
+	type namedImage struct {
+		name string
+		img  image.Image
+	}
+	var images []namedImage
+	for i := 0; ; i++ {
+		part, err := mr.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			httperrWrite(w, r, fmt.Errorf("%w: multipart read: %v", apperr.ErrInvalidInput, err))
+			return
+		}
+
+		// Validate field name.
+		if part.FormName() != "images" {
+			httperrWrite(w, r, fmt.Errorf("%w: unexpected field %q, want \"images\"", apperr.ErrInvalidInput, part.FormName()))
+			return
+		}
+
+		if i >= maxImageParts {
+			httperrWrite(w, r, fmt.Errorf("%w: too many images (max %d)", apperr.ErrInvalidInput, maxImageParts))
+			return
+		}
+
+		data, err := io.ReadAll(part)
+		if err != nil {
+			httperrWrite(w, r, fmt.Errorf("%w: read part: %v", apperr.ErrInvalidInput, err))
+			return
+		}
+
+		config, _, err := image.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width <= 0 || config.Height <= 0 || int64(config.Width)*int64(config.Height) > maxImagePixels {
+			httperrWrite(w, r, fmt.Errorf("%w: image %d invalid dimensions", apperr.ErrInvalidInput, i))
+			return
+		}
+		img, _, err := image.Decode(bytes.NewReader(data))
+		if err != nil {
+			httperrWrite(w, r, fmt.Errorf("%w: image %d decode failed", apperr.ErrInvalidInput, i))
+			return
+		}
+		images = append(images, namedImage{name: part.FileName(), img: img})
+	}
+
+	if len(images) == 0 {
+		httperrWrite(w, r, apperr.ErrInvalidInput)
+		return
+	}
+
+	rawImages := make([]image.Image, len(images))
+	for i, ni := range images {
+		rawImages[i] = ni.img
+	}
+
+	if err := h.printer.PrintImages(rawImages); err != nil {
+		if errors.Is(err, printer.ErrPrinterOffline) {
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued"})
+			return
+		}
+		httperrWrite(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "printed", "count": len(images)})
 }
 
 // printText accepts raw text in the request body (no JSON envelope — built for
