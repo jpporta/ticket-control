@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"image"
 	"io"
 	"log/slog"
 	"strings"
@@ -29,6 +30,8 @@ func (p *stubPrinter) PrintLink(link printer.LinkInput) error          { return 
 func (p *stubPrinter) PrintEndOfDay(input printer.EndOfDayInput) error { return nil }
 func (p *stubPrinter) PrintLetter(input printer.LetterInput) error     { return nil }
 func (p *stubPrinter) PrintBip() error                                 { return nil }
+func (p *stubPrinter) PrintImage(img image.Image) error               { return nil }
+func (p *stubPrinter) PrintImages(imgs []image.Image) error           { return nil }
 
 var _ ports.Printer = (*stubPrinter)(nil)
 
