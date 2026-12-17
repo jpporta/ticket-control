@@ -19,3 +19,14 @@ func (q *Queries) GetPrinterConfig(ctx context.Context) ([]byte, error) {
 	err := row.Scan(&value)
 	return value, err
 }
+
+const getQuietHoursConfig = `-- name: GetQuietHoursConfig :one
+SELECT value from config where key = 'quiet-hours' LIMIT 1
+`
+
+func (q *Queries) GetQuietHoursConfig(ctx context.Context) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getQuietHoursConfig)
+	var value []byte
+	err := row.Scan(&value)
+	return value, err
+}
