@@ -57,6 +57,10 @@ func (a Schedule) GetUserScheduleTasks(ctx context.Context, createdBy int32) ([]
 	return out, nil
 }
 
+func (a Schedule) GetQuietHoursConfig(ctx context.Context) ([]byte, error) {
+	return a.Q.GetQuietHoursConfig(ctx)
+}
+
 func (a Schedule) GetAllEnabledScheduleTasks(ctx context.Context) ([]schedule.EnabledScheduleRow, error) {
 	rows, err := a.Q.GetAllEnabledScheduleTasks(ctx)
 	if err != nil {

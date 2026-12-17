@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/jpporta/ticket-control/internal/clock"
 	"github.com/jpporta/ticket-control/internal/ports"
 	"github.com/robfig/cron/v3"
 )
@@ -43,6 +44,10 @@ type Scheduler interface {
 	Entries() []cron.Entry
 }
 
+// quietHoursTickInterval is how often the quiet-hours config row is
+// re-read for hot reload. Config edits take effect within one tick.
+const quietHoursTickInterval = 30 * time.Second
+
 type Service struct {
 	repo         Repo
 	printer      ports.Printer
@@ -50,6 +55,16 @@ type Service struct {
 	checkFuncs   map[string]CheckFunc
 	jobs         map[int32]cron.EntryID
 	taskCallback func(ctx context.Context, title, description string, userID int32) (int32, error)
+
+	// Quiet-hours state. now is injectable for tests and defaults to
+	// clock.Now (UTC); times are converted to the config's location for
+	// the window check.
+	now          func() time.Time
+	logger       *slog.Logger
+	qhCfg        QuietHours
+	qhValid      bool // qhCfg came from a valid row (false while defaults are in use)
+	qhPrevWindow bool // in-window state of the previous evaluation, false before the first
+	quietTicker  *time.Ticker
 }
 
 // New wires the schedule service. The taskCallback is invoked when a scheduled
@@ -63,18 +78,16 @@ func New(repo Repo, p ports.Printer, taskCallback func(ctx context.Context, titl
 		checkFuncs:   checkFuncs,
 		jobs:         make(map[int32]cron.EntryID),
 		taskCallback: taskCallback,
+		now:          clock.Now,
+		logger:       slog.Default(),
 	}
 }
 
-// Start registers internal quiet-hours jobs and loads any user-defined
-// schedules from the DB.
+// Start loads user-defined schedules from the DB, evaluates quiet hours
+// immediately (a server starting inside the window disables the printer right
+// away), and launches the quiet-hours hot-reload ticker. Quiet hours live in
+// the `quiet-hours` config row, not in cron.
 func (s *Service) Start(ctx context.Context) error {
-	if _, err := s.scheduler.Add("0 22 * * *", func() { s.printer.Toggle(false) }); err != nil {
-		return fmt.Errorf("add quiet-hours-on job: %w", err)
-	}
-	if _, err := s.scheduler.Add("0 8 * * *", func() { s.printer.Toggle(true) }); err != nil {
-		return fmt.Errorf("add quiet-hours-off job: %w", err)
-	}
 	jobs, err := s.repo.GetAllEnabledScheduleTasks(ctx)
 	if err != nil {
 		return fmt.Errorf("load enabled schedules: %w", err)
@@ -90,11 +103,24 @@ func (s *Service) Start(ctx context.Context) error {
 			CheckFunction:  j.CheckFunction,
 		})
 	}
+	s.evaluateQuietHours(ctx)
 	s.scheduler.Start()
+
+	s.quietTicker = time.NewTicker(quietHoursTickInterval)
+	go func() {
+		for range s.quietTicker.C {
+			s.evaluateQuietHours(context.Background())
+		}
+	}()
 	return nil
 }
 
-func (s *Service) Stop() { s.scheduler.Stop() }
+func (s *Service) Stop() {
+	if s.quietTicker != nil {
+		s.quietTicker.Stop()
+	}
+	s.scheduler.Stop()
+}
 
 func (s *Service) CreateSchedule(ctx context.Context, p CreateParams, userID int32) error {
 	id, err := s.repo.CreateScheduleTask(ctx, p.Name, p.Title, p.Description, p.CronExpression, p.CheckFunction, userID)

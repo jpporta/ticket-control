@@ -10,6 +10,9 @@ type Repo interface {
 	ToggleScheduleTask(ctx context.Context, id, createdBy int32) (ToggleScheduleRow, error)
 	GetUserScheduleTasks(ctx context.Context, createdBy int32) ([]ScheduleRow, error)
 	GetAllEnabledScheduleTasks(ctx context.Context) ([]EnabledScheduleRow, error)
+	// GetQuietHoursConfig returns the raw JSON value of the `quiet-hours`
+	// config row. The schedule package owns parsing and validation.
+	GetQuietHoursConfig(ctx context.Context) ([]byte, error)
 }
 
 type ScheduleRow struct {
