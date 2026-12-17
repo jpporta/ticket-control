@@ -184,9 +184,24 @@ change the `clock.Now()` derivation in the limit functions.
 
 `internal/schedule/service.go`:
 
-- Two **internal jobs** are registered on `Start` (always on):
-  - `0 22 * * *` → `printer.Toggle(false)` (quiet hours start)
-  - `0 8 * * *` → `printer.Toggle(true)` (quiet hours end)
+- **Quiet hours live in the `quiet-hours` config row**, not in cron. JSON shape:
+  `{"enabled": true, "start": "22:00", "end": "07:00", "timezone": "America/Sao_Paulo"}`
+  (`start`/`end` are `"HH:MM"` 24h local times in `timezone`, which may be empty → defaults
+  to `America/Sao_Paulo`; `start == end` is invalid and treats quiet hours as inactive;
+  `enabled: false` disables them). The window may cross midnight (`22:00`–`07:00`).
+- **Hot reload:** a 30 s ticker started in `Start` re-reads the row on every tick, so an
+  `UPDATE config SET value = ... WHERE key = 'quiet-hours'` takes effect within ≤ 60 s, no
+  restart. `Stop` stops the ticker.
+- **Startup:** the window is evaluated immediately in `Start`; a server starting inside
+  the window has its printer disabled right away. The loop acts only on transitions:
+  entering the window → `printer.Toggle(false)`, leaving it → `printer.Toggle(true)`
+  (always re-enables, even if manually disabled earlier). A manual `PUT /toggle-printer`
+  during the window is not fought by the loop.
+- **Failure handling:** invalid JSON/fields/timezone or DB errors keep the last valid
+  config; the first failure falls back to defaults (`22:00`–`07:00`, `America/Sao_Paulo`,
+  enabled). All failures are logged with `slog`, never crash. `internal/schedule/quiet_hours.go`
+  owns parsing/evaluation; `import _ "time/tzdata"` keeps zone loading working in the
+  alpine image.
 - **User-defined jobs** come from the `schedule` table where `enabled = TRUE`.
   Each row has a cron expression and an optional `check_function` that gates
   execution (e.g. "last weekday of the month" for billing chores).
@@ -338,5 +353,5 @@ Items resolved by the refactor (kept here for reference):
 | Add a cron predicate | `internal/utils/time.go` + register in `internal/cron.go funcMap` |
 | Change the printer's host/port | DB row `config.key='thermal-printer'` (`UPDATE config SET value = '{"ip":"...","port":...,"enabled":true}' WHERE key='thermal-printer';`) — or use the `.env` if you wire it through |
 | Change daily quotas | `internal/task.go` (`TASK_LIMIT`), `internal/list.go` (`LIST_LIMIT`), `internal/link.go` (`LINK_LIMIT`) |
-| Change quiet hours | `internal/cron.go createInternalJobs` |
+| Change quiet hours | config table row key='quiet-hours' (see §7) |
 | Debug a print job | check the `internal/printer/<x>.go` flow (§4), then `internal/utils/dither.go` if you suspect dithering, then `internal/utils/rasterize.go` |
